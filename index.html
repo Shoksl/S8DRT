@@ -605,6 +605,148 @@ body:has(dialog[open]){overflow:hidden}
     <a class="text-link" rel="noopener" href="https://www.youtube.com/watch?v=Kums7UPvpWY" target="_blank"><svg class="icon i-play" aria-hidden="true" viewBox="0 0 24 24"><path d="M7 4.5 19 12 7 19.5Z" fill="currentColor" stroke="none"/></svg>Listen on YouTube</a>
  </div>
 </header>
+<script>
+/* Start loading the soundtrack before the large look book assets. */
+(()=>{
+'use strict';
+const $=selector=>document.querySelector(selector);
+const jukebox=$('#jukebox'),sound=$('#sound'),film=$('.sound-film');
+const musicID=new URL($('#jukebox a').href).searchParams.get('v');
+const playButton=$('#track-toggle'),muteButton=$('#track-mute');
+const level=$('#track-volume'),seek=$('#track-position'),message=$('#track-message');
+let player=null,ready=false,loading=false,playing=false,wanted=true,pending=false;
+let previousLevel=Number(level.value),timer=0,bootTimer=0,apiScript=null;
+const clock=seconds=>Math.floor(seconds/60)+':'+String(Math.floor(seconds%60)).padStart(2,'0');
+function audioMessage(text=''){message.textContent=text;message.hidden=!text}
+function showPlayback(){
+ const canPause=playing||pending;
+ playButton.classList.toggle('playing',canPause);
+ playButton.setAttribute('aria-label',canPause?'Pause music':'Play music');
+ sound.classList.toggle('is-playing',playing&&Number(level.value)>0);
+ sound.title=playing?'Soundtrack · Playing':'Soundtrack';
+}
+function showPosition(){
+ const length=ready?player.getDuration():0;
+ const known=Number.isFinite(length)&&length>0,t=known?player.getCurrentTime()||0:0;
+ seek.disabled=!known;seek.max=known?length:1;seek.value=t;
+ seek.style.setProperty('--progress',(known?t/length*100:0)+'%');
+ $('#elapsed').textContent=clock(t);
+ $('#duration').textContent=known?clock(length):'–:––';
+ seek.setAttribute('aria-valuetext',known?clock(t)+' of '+clock(length):clock(t));
+}
+function setLevel(n,update=true){
+ level.value=n;
+ if(n>0)previousLevel=n;
+ if(update&&ready){
+   player.setVolume(n);
+   if(n)player.unMute();else player.mute();
+ }
+ level.style.setProperty('--progress',n+'%');
+ level.setAttribute('aria-valuetext',n+'%');
+ $('#track-level').textContent=n+'%';
+ muteButton.classList.toggle('muted',n===0);
+ muteButton.setAttribute('aria-label',n===0?'Unmute music':'Mute music');
+ showPlayback();
+}
+function unavailable(){
+ clearTimeout(bootTimer);clearInterval(timer);
+ playing=pending=loading=ready=wanted=false;film.hidden=true;
+ const old=player;player=null;
+ old?.destroy?.();
+ apiScript?.remove();apiScript=null;
+ film.innerHTML='<div id="yt-soundtrack"></div>';
+ showPlayback();showPosition();
+ audioMessage('YouTube playback is unavailable here. Press play to retry or use the link below.');
+}
+function attemptPlayback(){
+ if(!ready||!wanted||playing)return;
+ // Apply the saved level before the first note, as in the published Trixie look book.
+ setLevel(Number(level.value));
+ pending=true;showPlayback();
+ player.playVideo();
+}
+function initPlayer(){
+ if(!loading||player||!window.YT?.Player)return;
+ // A single controlled playVideo() in onReady avoids a second start at full volume.
+ const params={playsinline:1,loop:1,playlist:musicID,autoplay:0,controls:1};
+ if(/^https?:$/.test(location.protocol))params.origin=location.origin;
+ film.hidden=false;
+ player=new YT.Player('yt-soundtrack',{width:'100%',height:200,videoId:musicID,playerVars:params,events:{
+   onReady(e){
+     if(e.target!==player||ready)return;
+     clearTimeout(bootTimer);ready=true;loading=false;
+     showPosition();audioMessage();
+     if(wanted)attemptPlayback();else setLevel(Number(level.value));
+   },
+   onAutoplayBlocked(e){
+     if(e?.target&&e.target!==player||!wanted||playing)return;
+     // Keep the request active until the browser accepts a gesture or the visitor pauses.
+     pending=false;showPlayback();audioMessage('Press play to start the music.');
+   },
+   onStateChange(e){
+     if(e.target!==player||!ready)return;
+     const wasPlaying=playing;
+     playing=e.data===1;
+     clearInterval(timer);
+     if(playing){
+       pending=false;wanted=true;audioMessage();
+       timer=setInterval(()=>{
+         showPosition();
+         const actual=player.isMuted()?0:player.getVolume();
+         if(actual!=null&&Number(level.value)!==actual)setLevel(actual,false);
+       },400);
+     }else if(e.data===2){
+       if(wasPlaying)wanted=false;
+       pending=false;
+     }else if(e.data===0&&wanted){
+       player.seekTo(0,true);attemptPlayback();
+     }
+     showPlayback();showPosition();
+   },
+   onError(e){if(e.target===player)unavailable()}
+ }});
+}
+function startTrack(){
+ wanted=true;
+ if(ready){attemptPlayback();return}
+ if(loading)return;
+ loading=true;pending=true;showPlayback();audioMessage('Connecting to YouTube…');
+ bootTimer=setTimeout(unavailable,20000);
+ if(window.YT?.Player){initPlayer();return}
+ window.onYouTubeIframeAPIReady=initPlayer;
+ const js=document.createElement('script');apiScript=js;js.async=true;
+ js.src='https://www.youtube.com/iframe_api';
+ js.onerror=()=>{if(js===apiScript)unavailable()};
+ document.head.appendChild(js);
+}
+function pauseTrack(){
+ wanted=pending=playing=false;clearInterval(timer);
+ if(ready)player.pauseVideo();
+ showPlayback();audioMessage();
+}
+playButton.onclick=()=>{if(playing||pending)pauseTrack();else startTrack()};
+seek.oninput=()=>{if(ready){player.seekTo(Number(seek.value),true);showPosition()}};
+level.oninput=()=>setLevel(Number(level.value));
+muteButton.onclick=()=>setLevel(Number(level.value)>0?0:previousLevel);
+function retryWithGesture(e){
+ if(!wanted||playing||!ready||!e.isTrusted||e.defaultPrevented)return;
+ if(e.target.closest('#jukebox, a[target], a[href="#video"], .film-control'))return;
+ attemptPlayback();
+}
+document.addEventListener('click',e=>{
+ if(e.target.closest('#video a,#jukebox a,#watch')){pauseTrack();return}
+ retryWithGesture(e);
+},true);
+document.addEventListener('auxclick',e=>{
+ if(e.button===1&&e.target.closest('#video a,#jukebox a,#watch'))pauseTrack();
+},true);
+document.addEventListener('keydown',e=>{
+ if(!e.repeat&&!e.altKey&&!e.metaKey&&!e.ctrlKey&&['ArrowRight','ArrowLeft','ArrowDown','ArrowUp','PageDown','PageUp'].includes(e.key))retryWithGesture(e);
+},true);
+setLevel(Number(level.value));showPosition();
+startTrack();
+})();
+</script>
 <main>
  <div id="top"><section class="hero velvet" aria-label="Bloom cover">
   <button class="v-photo" data-zoom="cover" type="button" aria-label="Enlarge Bloom portrait">
@@ -1308,119 +1450,11 @@ pan.addEventListener('touchend',e=>{
  finger=null;
 },{passive:true});
 
-/* The Motion preview is embedded at its original resolution. */
-/* YouTube handles playback. The soundtrack and the Motion link are independent. */
-const musicLink=$('#jukebox a'),musicID=new URL(musicLink.href).searchParams.get('v');
-const film=$('.sound-film'),playButton=$('#track-toggle'),muteButton=$('#track-mute');
-const level=$('#track-volume'),seek=$('#track-position'),message=$('#track-message');
-let player,ready=false,loading=false,playing=false,requested=false,userChoice=false,manualStop=false;
-let previousLevel=Number(level.value),timer=0,bootTimer=0;
-const clock=seconds=>Math.floor(seconds/60)+':'+count(Math.floor(seconds%60));
-function audioMessage(text=''){message.textContent=text;message.hidden=!text}
-function showPlayback(){
- playButton.classList.toggle('playing',playing);
- playButton.setAttribute('aria-label',playing?'Pause music':'Play music');
- sound.classList.toggle('is-playing',playing&&Number(level.value)>0);
- sound.title=playing?'Soundtrack · Playing':'Soundtrack';
-}
-function showPosition(){
- const length=ready?player.getDuration():0;
- const known=Number.isFinite(length)&&length>0,t=known?player.getCurrentTime()||0:0;
- seek.disabled=!known;seek.max=known?length:1;seek.value=t;
- seek.style.setProperty('--progress',(known?t/length*100:0)+'%');
- $('#elapsed').textContent=clock(t);
- $('#duration').textContent=known?clock(length):'–:––';
- seek.setAttribute('aria-valuetext',known?clock(t)+' of '+clock(length):clock(t));
-}
-function setLevel(n,update=true){
- level.value=n;
- if(n>0)previousLevel=n;
- if(update&&ready){
-   player.setVolume(n);
-   if(n)player.unMute();else player.mute();
- }
- level.style.setProperty('--progress',n+'%');
- level.setAttribute('aria-valuetext',n+'%');
- $('#track-level').textContent=n+'%';
- muteButton.classList.toggle('muted',n===0);
- muteButton.setAttribute('aria-label',n===0?'Unmute music':'Mute music');
- showPlayback();
-}
-function unavailable(){
- clearTimeout(bootTimer);clearInterval(timer);
- playing=false;requested=false;loading=false;ready=false;film.hidden=true;
- if(player?.destroy)player.destroy();
- player=null;film.innerHTML='<div id="yt-soundtrack"></div>';
- showPlayback();showPosition();
- audioMessage('YouTube playback is unavailable here. Use the link below.');
-}
-function initPlayer(){
- if(!loading||player)return;
- const params={playsinline:1,loop:1,playlist:musicID,autoplay:0,controls:1};
- if(/^https?:$/.test(location.protocol))params.origin=location.origin;
- player=new YT.Player('yt-soundtrack',{width:'100%',height:'100%',videoId:musicID,playerVars:params,events:{
-   onReady(e){
-     if(e.target!==player)return;
-     clearTimeout(bootTimer);ready=true;loading=false;film.hidden=false;
-     setLevel(Number(level.value));showPosition();audioMessage();
-     if(requested)player.playVideo();
-   },
-   onAutoplayBlocked(){
-     requested=false;playing=false;showPlayback();audioMessage('Press play to start the music.');
-   },
-   onStateChange(e){
-     if(e.target!==player||!ready)return;
-     playing=e.data===1;
-     clearInterval(timer);
-     if(playing){
-       requested=true;audioMessage();
-       timer=setInterval(()=>{
-         showPosition();
-         const actual=player.isMuted()?0:player.getVolume();
-         if(actual!=null&&Number(level.value)!==actual)setLevel(actual,false);
-       },400);
-     }
-     if(e.data===2)requested=false;
-     if(e.data===0&&requested){player.seekTo(0,true);player.playVideo()}
-     showPlayback();showPosition();
-   },
-   onError(e){if(e.target===player)unavailable()}
- }});
-}
-function startTrack(){
- requested=true;manualStop=false;
- if(ready){player.playVideo();return}
- if(loading)return;
- loading=true;audioMessage('Connecting to YouTube…');
- bootTimer=setTimeout(unavailable,16000);
- if(window.YT?.Player){initPlayer();return}
- window.onYouTubeIframeAPIReady=initPlayer;
- const js=document.createElement('script');js.src='https://www.youtube.com/iframe_api';
- js.onerror=unavailable;document.head.appendChild(js);
-}
-function pauseTrack(){
- requested=false;manualStop=true;
- if(ready)player.pauseVideo();
- playing=false;showPlayback();
-}
-playButton.onclick=()=>{userChoice=true;if(playing||requested)pauseTrack();else startTrack()};
-seek.oninput=()=>{if(ready){player.seekTo(Number(seek.value),true);showPosition()}};
-level.oninput=()=>setLevel(Number(level.value));
-muteButton.onclick=()=>setLevel(Number(level.value)>0?0:previousLevel);
 sound.onclick=()=>{
  const show=jukebox.hidden;closeMenus();if(!show)return;
  jukebox.hidden=false;sound.setAttribute('aria-expanded','true');
 };
 $('#stop-pop').onclick=()=>{closeMenus();sound.focus()};
-all('#video a,#jukebox a').forEach(link=>{
- link.addEventListener('click',pauseTrack);
- link.addEventListener('auxclick',e=>{if(e.button===1)pauseTrack()});
-});
-document.addEventListener('click',e=>{
- if(userChoice||manualStop||!e.isTrusted||e.target.closest('#jukebox, .tools, a[target], a[href="#video"], .film-control'))return;
- userChoice=true;startTrack();
-},true);
-setLevel(Number(level.value));showPosition();
 
 /* Heart cursor and a short-lived glitter trail. */
 if(matchMedia('(pointer:fine)').matches&&!reduced.matches){
